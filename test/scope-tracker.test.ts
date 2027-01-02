@@ -1674,6 +1674,69 @@ describe("reference identifiers", () => {
     expect(getUnmatchedIdentifiers(code)).toEqual(["fromArrow", "fromExpr", "fromFn"]);
   });
 
+  /**
+   * Get the declaration types of `target` at each `target()` call,
+   * in a single walk and in the second walk of a frozen tracker.
+   */
+  function getTargetDeclarationTypes(code: string) {
+    const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
+    const collect = () => {
+      const types: (string | undefined)[] = [];
+      parseAndWalk(code, filename, {
+        scopeTracker,
+        enter(node) {
+          if (
+            node.type === "CallExpression" &&
+            node.callee.type === "Identifier" &&
+            node.callee.name === "target"
+          ) {
+            types.push(scopeTracker.getDeclaration("target")?.type);
+          }
+        },
+      });
+      return types;
+    };
+
+    const single = collect();
+    scopeTracker.freeze();
+    return { single, frozen: collect() };
+  }
+
+  it.each([
+    ["after the function", "function target() { return 42 } var target; return target()"],
+    ["before the function", "var target; function target() { return 42 } return target()"],
+    ["in a nested block", "function target() { return 42 } { var target } return target()"],
+    ["in a `for` loop", "function target() { return 42 } for (var target;;) { return target() }"],
+  ])("should not replace a function declaration with a bare `var` %s", (_, body) => {
+    expect(getTargetDeclarationTypes(`function outer() { ${body} }`)).toEqual({
+      single: ["Function"],
+      frozen: ["Function"],
+    });
+  });
+
+  it.each([
+    ["an initializer", "function target() {} var target = other; target()"],
+    ["a `for...of` value", "function target() {} for (var target of others) { target() }"],
+    ["a `for...in` value", "function target() {} for (var target in others) { target() }"],
+  ])("should replace a function declaration with a `var` that has %s", (_, body) => {
+    expect(getTargetDeclarationTypes(`function outer() { ${body} }`)).toEqual({
+      single: ["Variable"],
+      frozen: ["Variable"],
+    });
+  });
+
+  it("should resolve parameter default values to outer bindings shadowed by a body `var`", () => {
+    const code = `
+    import { target } from "remote-client"
+    function consume(value = target()) {
+      var target = other
+      target()
+    }
+    `;
+
+    expect(getTargetDeclarationTypes(code).frozen).toEqual(["Import", "Variable"]);
+  });
+
   it("should report runtime globals and language constants as unresolved references", () => {
     const code = `
     const a = undefined ?? NaN ?? Infinity

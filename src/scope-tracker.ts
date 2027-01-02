@@ -272,19 +272,27 @@ export class ScopeTracker {
   protected declarePattern(
     pattern: BindingPattern,
     parent: VariableDeclaration | ArrowFunctionExpression | CatchClause | Function,
+    hasValue = true,
   ) {
     if (this.isFrozen) {
       return;
     }
 
     // `var` declarations are hoisted to the enclosing function-like scope
-    const scopeKey =
-      parent.type === "VariableDeclaration" && parent.kind === "var"
-        ? this.getVarScopeKey()
-        : this.scopeIndexKey;
+    const isVar = parent.type === "VariableDeclaration" && parent.kind === "var";
+    const scopeKey = isVar ? this.getVarScopeKey() : this.scopeIndexKey;
 
     const identifiers = getPatternIdentifiers(pattern);
     for (const identifier of identifiers) {
+      // a `var` without a value does not overwrite a function declaration of the same name
+      // (`function foo() {} var foo; foo()` calls the function)
+      if (
+        isVar &&
+        !hasValue &&
+        this.scopes.get(scopeKey)?.get(identifier.name)?.type === "Function"
+      ) {
+        continue;
+      }
       this.declareIdentifier(
         identifier.name,
         parent.type === "VariableDeclaration"
@@ -353,7 +361,7 @@ export class ScopeTracker {
 
       case "VariableDeclaration":
         for (const decl of node.declarations) {
-          this.declarePattern(decl.id, node);
+          this.declarePattern(decl.id, node, decl.init !== null);
         }
         break;
 
@@ -494,12 +502,13 @@ export class ScopeTracker {
 
         if (node.type === "ForStatement" && node.init?.type === "VariableDeclaration") {
           for (const decl of node.init.declarations) {
-            this.declarePattern(decl.id, node.init);
+            this.declarePattern(decl.id, node.init, decl.init !== null);
           }
         } else if (
           (node.type === "ForOfStatement" || node.type === "ForInStatement") &&
           node.left.type === "VariableDeclaration"
         ) {
+          // the loop assigns a value to the variable, even though it has no initializer
           for (const decl of node.left.declarations) {
             this.declarePattern(decl.id, node.left);
           }
