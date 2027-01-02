@@ -137,6 +137,12 @@ export class ScopeTracker {
    */
   protected implicitArguments = new WeakMap<Function, ScopeTrackerFunctionArguments>();
 
+  /**
+   * The declarations that come from a namespace (`namespace Foo {}`),
+   * which give way to any other declaration they merge with.
+   */
+  protected namespaceDeclarations = new WeakSet<ScopeTrackerNode>();
+
   protected options: Partial<ScopeTrackerOptions>;
   protected isFrozen = false;
 
@@ -239,6 +245,26 @@ export class ScopeTracker {
     if (namespaces.type) {
       this.declareInNamespace(this.typeScopes, name, data);
     }
+  }
+
+  /**
+   * Declare a namespace without replacing a declaration it merges with in the same scope
+   * (e.g. `function Foo() {}` or `interface Foo {}` followed by `namespace Foo {}`).
+   */
+  protected declareNamespace(id: Identifier) {
+    if (this.isFrozen) {
+      return;
+    }
+
+    const data = new ScopeTrackerIdentifier(id, this.scopeIndexKey);
+    this.namespaceDeclarations.add(data);
+
+    const value = this.scopes.get(data.scope)?.get(id.name);
+    const type = this.typeScopes.get(data.scope)?.get(id.name);
+    this.declareIdentifier(id.name, data, {
+      value: !value || this.namespaceDeclarations.has(value),
+      type: !type || this.namespaceDeclarations.has(type),
+    });
   }
 
   protected declareFunctionParameter(param: ParamPattern, fn: Function | ArrowFunctionExpression) {
@@ -387,13 +413,16 @@ export class ScopeTracker {
         }
         break;
 
-      case "TSEnumDeclaration":
       case "TSModuleDeclaration":
-      case "TSImportEqualsDeclaration":
-        // enums, namespaces and `import =` are referencable both as values and as types (except `declare global`, which does not create a binding)
-        if (node.type === "TSModuleDeclaration" && node.kind === "global") {
-          break;
+        // namespaces are referencable both as values and as types (except `declare global`, which does not create a binding)
+        if (node.kind !== "global" && node.id.type === "Identifier" && node.id.name) {
+          this.declareNamespace(node.id);
         }
+        break;
+
+      case "TSEnumDeclaration":
+      case "TSImportEqualsDeclaration":
+        // enums and `import =` are referencable both as values and as types
         if (node.id?.type === "Identifier" && node.id.name) {
           this.declareIdentifier(
             node.id.name,
