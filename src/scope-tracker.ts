@@ -195,6 +195,15 @@ export class ScopeTracker {
    * module blocks and the root scope), which is where `var` declarations are hoisted to.
    */
   protected getVarScopeKey(): string {
+    const index = this.getVarScopeIndex();
+    return index === -1 ? "" : this.getScopeKeyAt(index);
+  }
+
+  /**
+   * Get the index of the scope of {@link getVarScopeKey} in the scope stacks,
+   * or `-1` if there is none. Its owner is a `BlockStatement` only for function bodies.
+   */
+  protected getVarScopeIndex(): number {
     const owners = this.scopeOwnerStack;
     for (let i = owners.length - 1; i >= 0; i--) {
       const owner = owners[i]!;
@@ -208,7 +217,7 @@ export class ScopeTracker {
             fn.type === "ArrowFunctionExpression") &&
           fn.body === owner
         ) {
-          return this.getScopeKeyAt(i);
+          return i;
         }
       }
       switch (owner.type) {
@@ -219,10 +228,10 @@ export class ScopeTracker {
         case "Program":
         case "StaticBlock":
         case "TSModuleBlock":
-          return this.getScopeKeyAt(i);
+          return i;
       }
     }
-    return "";
+    return -1;
   }
 
   protected declareInNamespace(
@@ -272,7 +281,6 @@ export class ScopeTracker {
   protected declarePattern(
     pattern: BindingPattern,
     parent: VariableDeclaration | ArrowFunctionExpression | CatchClause | Function,
-    hasValue = true,
   ) {
     if (this.isFrozen) {
       return;
@@ -284,12 +292,13 @@ export class ScopeTracker {
 
     const identifiers = getPatternIdentifiers(pattern);
     for (const identifier of identifiers) {
-      // a `var` without a value does not overwrite a function declaration of the same name
-      // (`function foo() {} var foo; foo()` calls the function)
+      // a `var` in a function body does not overwrite a function declaration of the same name,
+      // which is the value of the binding until an assignment runs
+      // (`function foo() {} var foo = foo()` calls the function)
       if (
         isVar &&
-        !hasValue &&
-        this.scopes.get(scopeKey)?.get(identifier.name)?.type === "Function"
+        this.scopes.get(scopeKey)?.get(identifier.name)?.type === "Function" &&
+        this.scopeOwnerStack[this.getVarScopeIndex()]?.type === "BlockStatement"
       ) {
         continue;
       }
@@ -361,7 +370,7 @@ export class ScopeTracker {
 
       case "VariableDeclaration":
         for (const decl of node.declarations) {
-          this.declarePattern(decl.id, node, decl.init !== null);
+          this.declarePattern(decl.id, node);
         }
         break;
 
@@ -502,13 +511,12 @@ export class ScopeTracker {
 
         if (node.type === "ForStatement" && node.init?.type === "VariableDeclaration") {
           for (const decl of node.init.declarations) {
-            this.declarePattern(decl.id, node.init, decl.init !== null);
+            this.declarePattern(decl.id, node.init);
           }
         } else if (
           (node.type === "ForOfStatement" || node.type === "ForInStatement") &&
           node.left.type === "VariableDeclaration"
         ) {
-          // the loop assigns a value to the variable, even though it has no initializer
           for (const decl of node.left.declarations) {
             this.declarePattern(decl.id, node.left);
           }

@@ -1703,25 +1703,21 @@ describe("reference identifiers", () => {
   }
 
   it.each([
-    ["after the function", "function target() { return 42 } var target; return target()"],
+    ["without a value", "function target() { return 42 } var target; return target()"],
     ["before the function", "var target; function target() { return 42 } return target()"],
     ["in a nested block", "function target() { return 42 } { var target } return target()"],
     ["in a `for` loop", "function target() { return 42 } for (var target;;) { return target() }"],
-  ])("should not replace a function declaration with a bare `var` %s", (_, body) => {
+    ["initialized by its call", "function target() { return 42 } var target = target()"],
+    [
+      "initialized after the call",
+      "function target() { return 42 } return target(); var target = 1",
+    ],
+    ["in a `for...of` loop over its call", "function target() {} for (var target of target()) {}"],
+    ["in a `for...in` loop over its call", "function target() {} for (var target in target()) {}"],
+  ])("should not replace a function declaration in a function body with a `var` %s", (_, body) => {
     expect(getTargetDeclarationTypes(`function outer() { ${body} }`)).toEqual({
       single: ["Function"],
       frozen: ["Function"],
-    });
-  });
-
-  it.each([
-    ["an initializer", "function target() {} var target = other; target()"],
-    ["a `for...of` value", "function target() {} for (var target of others) { target() }"],
-    ["a `for...in` value", "function target() {} for (var target in others) { target() }"],
-  ])("should replace a function declaration with a `var` that has %s", (_, body) => {
-    expect(getTargetDeclarationTypes(`function outer() { ${body} }`)).toEqual({
-      single: ["Variable"],
-      frozen: ["Variable"],
     });
   });
 
