@@ -1767,6 +1767,35 @@ describe("reference identifiers", () => {
     expect(getTargetDeclarationTypes(code).frozen).toEqual(["FunctionParam", "Variable"]);
   });
 
+  it("should pass every `var` declaration to `declareIdentifier`", () => {
+    const declared: string[] = [];
+    class RecordingScopeTracker extends ScopeTracker {
+      protected override declareIdentifier(
+        ...args: Parameters<ScopeTracker["declareIdentifier"]>
+      ): void {
+        declared.push(`${args[1].type}:${args[0]}`);
+        super.declareIdentifier(...args);
+      }
+    }
+
+    parseAndWalk(
+      "var a = 1; let b = 2; function fn(c) { var c; function d() {} var d; var e }",
+      filename,
+      { scopeTracker: new RecordingScopeTracker() },
+    );
+
+    expect(declared).toEqual([
+      "Variable:a",
+      "Variable:b",
+      "Function:fn",
+      "FunctionParam:c",
+      "Variable:c",
+      "Function:d",
+      "Variable:d",
+      "Variable:e",
+    ]);
+  });
+
   it("should report runtime globals and language constants as unresolved references", () => {
     const code = `
     const a = undefined ?? NaN ?? Infinity

@@ -252,16 +252,17 @@ export class ScopeTracker {
     name: string,
     data: ScopeTrackerNode,
     namespaces: { value?: boolean; type?: boolean } = { value: true },
+    scopeKey = data.scope,
   ) {
     if (this.isFrozen) {
       return;
     }
 
     if (namespaces.value) {
-      this.declareInNamespace(this.scopes, name, data);
+      this.declareInNamespace(this.scopes, name, data, scopeKey);
     }
     if (namespaces.type) {
-      this.declareInNamespace(this.typeScopes, name, data);
+      this.declareInNamespace(this.typeScopes, name, data, scopeKey);
     }
   }
 
@@ -288,27 +289,29 @@ export class ScopeTracker {
     const isFunctionBody = this.scopeOwnerStack[index]?.type === "BlockStatement";
 
     for (const identifier of getPatternIdentifiers(pattern)) {
-      let bindingScope = scopeKey;
-      if (isFunctionBody) {
-        // a `var` in a function body does not overwrite a function declaration of the same name,
-        // which is the value of the binding until an assignment runs
-        // (`function foo() {} var foo = foo()` calls the function)
-        if (this.scopes.get(scopeKey)?.get(identifier.name)?.type === "Function") {
-          continue;
-        }
-        // a `var` that redeclares a parameter starts with its value, so both report the scope
-        // of the parameter, but parameter default values still do not see the `var`
-        const paramScope = this.getScopeKeyAt(index - 1);
-        if (this.scopes.get(paramScope)?.get(identifier.name)?.type === "FunctionParam") {
-          bindingScope = paramScope;
-        }
-      }
-      this.declareInNamespace(
-        this.scopes,
+      const existing = isFunctionBody ? this.scopes.get(scopeKey)?.get(identifier.name) : undefined;
+
+      // a `var` that redeclares a parameter starts with its value, which links the two by name:
+      // both report the scope of the parameter, even where default values make them separate
+      // bindings (`function f(x = 1) { var x; return x }`), as renaming only one breaks the code.
+      // The `var` is still stored in the body scope, so default values do not resolve to it.
+      const paramScope = isFunctionBody ? this.getScopeKeyAt(index - 1) : scopeKey;
+      const redeclaresParam =
+        this.scopes.get(paramScope)?.get(identifier.name)?.type === "FunctionParam";
+
+      this.declareIdentifier(
         identifier.name,
-        new ScopeTrackerVariable(identifier, bindingScope, parent),
+        new ScopeTrackerVariable(identifier, redeclaresParam ? paramScope : scopeKey, parent),
+        undefined,
         scopeKey,
       );
+
+      // a `var` in a function body does not overwrite a function declaration of the same name,
+      // which is the value of the binding until an assignment runs
+      // (`function foo() {} var foo = foo()` calls the function)
+      if (existing?.type === "Function") {
+        this.declareInNamespace(this.scopes, identifier.name, existing, scopeKey);
+      }
     }
   }
 
