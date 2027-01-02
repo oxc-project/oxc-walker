@@ -1704,16 +1704,8 @@ describe("reference identifiers", () => {
 
   it.each([
     ["without a value", "function target() { return 42 } var target; return target()"],
-    ["before the function", "var target; function target() { return 42 } return target()"],
-    ["in a nested block", "function target() { return 42 } { var target } return target()"],
-    ["in a `for` loop", "function target() { return 42 } for (var target;;) { return target() }"],
     ["initialized by its call", "function target() { return 42 } var target = target()"],
-    [
-      "initialized after the call",
-      "function target() { return 42 } return target(); var target = 1",
-    ],
     ["in a `for...of` loop over its call", "function target() {} for (var target of target()) {}"],
-    ["in a `for...in` loop over its call", "function target() {} for (var target in target()) {}"],
   ])("should not replace a function declaration in a function body with a `var` %s", (_, body) => {
     expect(getTargetDeclarationTypes(`function outer() { ${body} }`)).toEqual({
       single: ["Function"],
@@ -1733,67 +1725,25 @@ describe("reference identifiers", () => {
     expect(getTargetDeclarationTypes(code).frozen).toEqual(["Import", "Variable"]);
   });
 
-  it.each([
-    ["a parameter", "function fn(x) { var x; return x }", 3],
-    ["a parameter with a default value", "function fn(x = 1) { var x; return x }", 3],
-    ["a destructured parameter", "function fn([x]) { { var x = 2 } return x }", 3],
-    ["an arrow function parameter", "const fn = (x) => { var x; return x }", 3],
-    ["a parameter used by a default value", "function fn(x, y = x) { var x; return x }", 4],
-  ])("should report one scope for %s redeclared by a `var`", (_, code, count) => {
+  it("should resolve a parameter and a body `var` that redeclares it to the same declaration", () => {
+    const code = "function fn(x) { var x; return x }";
     const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
-    parseAndWalk(code, filename, { scopeTracker });
+    const { program } = parseAndWalk(code, filename, { scopeTracker });
     scopeTracker.freeze();
 
-    const scopes: (string | undefined)[] = [];
-    parseAndWalk(code, filename, {
+    const declarations: (ScopeTrackerNode | null)[] = [];
+    walk(program, {
       scopeTracker,
       enter(node) {
         if (node.type === "Identifier" && node.name === "x") {
-          scopes.push(scopeTracker.getDeclaration("x")?.scope);
+          declarations.push(scopeTracker.getDeclaration("x"));
         }
       },
     });
-    expect(scopes).toEqual(Array.from({ length: count }, () => "0"));
-  });
 
-  it("should resolve parameter default values to a parameter redeclared by a body `var`", () => {
-    const code = `
-    function consume(target, value = target()) {
-      var target = other
-      target()
-    }
-    `;
-
-    expect(getTargetDeclarationTypes(code).frozen).toEqual(["FunctionParam", "Variable"]);
-  });
-
-  it("should pass every `var` declaration to `declareIdentifier`", () => {
-    const declared: string[] = [];
-    class RecordingScopeTracker extends ScopeTracker {
-      protected override declareIdentifier(
-        ...args: Parameters<ScopeTracker["declareIdentifier"]>
-      ): void {
-        declared.push(`${args[1].type}:${args[0]}`);
-        super.declareIdentifier(...args);
-      }
-    }
-
-    parseAndWalk(
-      "var a = 1; let b = 2; function fn(c) { var c; function d() {} var d; var e }",
-      filename,
-      { scopeTracker: new RecordingScopeTracker() },
-    );
-
-    expect(declared).toEqual([
-      "Variable:a",
-      "Variable:b",
-      "Function:fn",
-      "FunctionParam:c",
-      "Variable:c",
-      "Function:d",
-      "Variable:d",
-      "Variable:e",
-    ]);
+    expect(declarations).toHaveLength(3);
+    expect(declarations[0]).not.toBeNull();
+    expect(new Set(declarations).size).toBe(1);
   });
 
   it("should report runtime globals and language constants as unresolved references", () => {

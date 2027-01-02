@@ -195,32 +195,9 @@ export class ScopeTracker {
    * module blocks and the root scope), which is where `var` declarations are hoisted to.
    */
   protected getVarScopeKey(): string {
-    const index = this.getVarScopeIndex();
-    return index === -1 ? "" : this.getScopeKeyAt(index);
-  }
-
-  /**
-   * Get the index of the scope of {@link getVarScopeKey} in the scope stacks,
-   * or `-1` if there is none. Its owner is a `BlockStatement` only for function bodies.
-   */
-  protected getVarScopeIndex(): number {
     const owners = this.scopeOwnerStack;
     for (let i = owners.length - 1; i >= 0; i--) {
-      const owner = owners[i]!;
-      // `var` declarations in a function body are hoisted to the body scope, not the parameter scope,
-      // so that they are not visible from parameter default values (`function f(a = b) { var b }`)
-      if (owner.type === "BlockStatement" && i > 0) {
-        const fn = owners[i - 1]!;
-        if (
-          (fn.type === "FunctionDeclaration" ||
-            fn.type === "FunctionExpression" ||
-            fn.type === "ArrowFunctionExpression") &&
-          fn.body === owner
-        ) {
-          return i;
-        }
-      }
-      switch (owner.type) {
+      switch (owners[i]!.type) {
         case "FunctionDeclaration":
         case "FunctionExpression":
         case "ArrowFunctionExpression":
@@ -228,22 +205,21 @@ export class ScopeTracker {
         case "Program":
         case "StaticBlock":
         case "TSModuleBlock":
-          return i;
+          return this.getScopeKeyAt(i);
       }
     }
-    return -1;
+    return "";
   }
 
   protected declareInNamespace(
     scopes: Map<string, Map<string, ScopeTrackerNode>>,
     name: string,
     node: ScopeTrackerNode,
-    scopeKey = node.scope,
   ) {
-    let scope = scopes.get(scopeKey);
+    let scope = scopes.get(node.scope);
     if (!scope) {
       scope = new Map();
-      scopes.set(scopeKey, scope);
+      scopes.set(node.scope, scope);
     }
     scope.set(name, node);
   }
@@ -252,17 +228,16 @@ export class ScopeTracker {
     name: string,
     data: ScopeTrackerNode,
     namespaces: { value?: boolean; type?: boolean } = { value: true },
-    scopeKey = data.scope,
   ) {
     if (this.isFrozen) {
       return;
     }
 
     if (namespaces.value) {
-      this.declareInNamespace(this.scopes, name, data, scopeKey);
+      this.declareInNamespace(this.scopes, name, data);
     }
     if (namespaces.type) {
-      this.declareInNamespace(this.typeScopes, name, data, scopeKey);
+      this.declareInNamespace(this.typeScopes, name, data);
     }
   }
 
@@ -280,41 +255,6 @@ export class ScopeTracker {
     }
   }
 
-  /**
-   * Declare the identifiers of a `var` declaration, hoisted to the enclosing function-like scope.
-   */
-  protected declareVarPattern(pattern: BindingPattern, parent: VariableDeclaration) {
-    const index = this.getVarScopeIndex();
-    const scopeKey = this.getVarScopeKey();
-    const isFunctionBody = this.scopeOwnerStack[index]?.type === "BlockStatement";
-
-    for (const identifier of getPatternIdentifiers(pattern)) {
-      const existing = isFunctionBody ? this.scopes.get(scopeKey)?.get(identifier.name) : undefined;
-
-      // a `var` that redeclares a parameter starts with its value, which links the two by name:
-      // both report the scope of the parameter, even where default values make them separate
-      // bindings (`function f(x = 1) { var x; return x }`), as renaming only one breaks the code.
-      // The `var` is still stored in the body scope, so default values do not resolve to it.
-      const paramScope = isFunctionBody ? this.getScopeKeyAt(index - 1) : scopeKey;
-      const redeclaresParam =
-        this.scopes.get(paramScope)?.get(identifier.name)?.type === "FunctionParam";
-
-      this.declareIdentifier(
-        identifier.name,
-        new ScopeTrackerVariable(identifier, redeclaresParam ? paramScope : scopeKey, parent),
-        undefined,
-        scopeKey,
-      );
-
-      // a `var` in a function body does not overwrite a function declaration of the same name,
-      // which is the value of the binding until an assignment runs
-      // (`function foo() {} var foo = foo()` calls the function)
-      if (existing?.type === "Function") {
-        this.declareInNamespace(this.scopes, identifier.name, existing, scopeKey);
-      }
-    }
-  }
-
   protected declarePattern(
     pattern: BindingPattern,
     parent: VariableDeclaration | ArrowFunctionExpression | CatchClause | Function,
@@ -323,12 +263,12 @@ export class ScopeTracker {
       return;
     }
 
-    if (parent.type === "VariableDeclaration" && parent.kind === "var") {
-      this.declareVarPattern(pattern, parent);
-      return;
-    }
+    // `var` declarations are hoisted to the enclosing function-like scope
+    const scopeKey =
+      parent.type === "VariableDeclaration" && parent.kind === "var"
+        ? this.getVarScopeKey()
+        : this.scopeIndexKey;
 
-    const scopeKey = this.scopeIndexKey;
     const identifiers = getPatternIdentifiers(pattern);
     for (const identifier of identifiers) {
       this.declareIdentifier(
@@ -563,14 +503,30 @@ export class ScopeTracker {
     }
   };
 
+  /**
+   * Check if a variable found in the scope at the given index of the scope stacks is a `var`
+   * of a function body that the current position, outside of that body, does not see
+   * (`function f(a = b) { var b }`). A `var` that redeclares a parameter shares its binding.
+   */
+  protected isHiddenBodyVar(name: string, index: number) {
+    const fn = this.scopeOwnerStack[index];
+    return (
+      (fn?.type === "FunctionDeclaration" ||
+        fn?.type === "FunctionExpression" ||
+        fn?.type === "ArrowFunctionExpression") &&
+      this.scopeOwnerStack[index + 1] !== fn.body &&
+      !fn.params.some((param) => getPatternIdentifiers(param).some((id) => id.name === name))
+    );
+  }
+
   protected getDeclarationIn(
     scopes: Map<string, Map<string, ScopeTrackerNode>>,
     name: string,
   ): ScopeTrackerNode | null {
     let key = this.scopeIndexKey;
-    while (true) {
+    for (let i = this.scopeOwnerStack.length - 1; ; i--) {
       const node = scopes.get(key)?.get(name);
-      if (node) {
+      if (node && !(node.type === "Variable" && this.isHiddenBodyVar(name, i))) {
         return node;
       }
       if (!key) {
