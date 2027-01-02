@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Node } from "oxc-parser";
+import { parseSync } from "oxc-parser";
 import { assert, describe, expect, it } from "vite-plus/test";
 import type {
   IsReferenceIdentifierOptions,
@@ -1705,6 +1706,88 @@ describe("reference identifiers", () => {
     `;
 
     expect(getUnmatchedIdentifiers(code)).toEqual([]);
+  });
+
+  // `value` and `type` are the indexes of the statements expected to declare `Foo`
+  it.each([
+    { code: "function Foo() {} namespace Foo { export type Props = {} }", value: 0, type: 1 },
+    { code: "namespace Foo { export type Props = {} } function Foo() {}", value: 1, type: 0 },
+    { code: "export function Foo() {} export namespace Foo {}", value: 0, type: 1 },
+    { code: "declare function Foo(): void; declare namespace Foo {}", value: 0, type: 1 },
+    { code: "declare namespace Foo {} declare function Foo(): void;", value: 1, type: 0 },
+    { code: "class Foo {} namespace Foo {}", value: 0, type: 0 },
+    { code: "declare namespace Foo {} declare class Foo {}", value: 1, type: 1 },
+    { code: "enum Foo { A } namespace Foo {}", value: 0, type: 0 },
+    { code: "namespace Foo {} enum Foo { A }", value: 1, type: 1 },
+    { code: "interface Foo {} namespace Foo {}", value: 1, type: 0 },
+    { code: "namespace Foo {} interface Foo {}", value: 0, type: 1 },
+    { code: "type Foo = {}; namespace Foo {}", value: 1, type: 0 },
+    { code: "const Foo = 1; namespace Foo { export type Props = {} }", value: 0, type: 1 },
+    { code: "function Foo() {} namespace Foo {} namespace Foo {}", value: 0, type: 2 },
+    { code: "interface Foo {} function Foo() {} namespace Foo {}", value: 1, type: 0 },
+    { code: "namespace Foo {}", value: 0, type: 0 },
+    { code: "namespace Foo {} namespace Foo {}", value: 1, type: 1 },
+  ])("should resolve declarations merged with a namespace: $code", ({ code, value, type }) => {
+    const { program } = parseSync(filename, `${code}\n;Foo;`);
+    const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
+    walk(program, { scopeTracker });
+    scopeTracker.freeze();
+
+    const getStatementIndex = (mode: "value" | "type" | "all") => {
+      const { node } = scopeTracker.getDeclaration("Foo", { mode })!;
+      return program.body.findIndex(
+        (statement) => statement.start <= node.start && node.end <= statement.end,
+      );
+    };
+
+    expect(getStatementIndex("value")).toBe(value);
+    expect(getStatementIndex("type")).toBe(type);
+    expect(getStatementIndex("all")).toBe(value);
+  });
+
+  it("should resolve a call to a function augmented by a namespace", () => {
+    const code = `
+    function Widget() {}
+    namespace Widget { export type Props = { label: string } }
+    Widget();
+    `;
+    const { program } = parseSync(filename, code);
+    const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
+    walk(program, { scopeTracker });
+    scopeTracker.freeze();
+
+    const declarations: unknown[] = [];
+    walk(program, {
+      scopeTracker,
+      enter(node) {
+        if (node.type === "CallExpression") {
+          const declaration = scopeTracker.getDeclaration("Widget", { mode: "value" });
+          declarations.push([declaration?.type, declaration?.node.type]);
+        }
+      },
+    });
+    expect(declarations).toEqual([["Function", "FunctionDeclaration"]]);
+  });
+
+  it("should not merge a namespace with a declaration of an outer scope", () => {
+    const code = `
+    function Foo() {}
+    namespace Outer {
+      namespace Foo {}
+      Foo;
+    }
+    `;
+    const types: (string | undefined)[] = [];
+    const scopeTracker = new ScopeTracker();
+    parseAndWalk(code, filename, {
+      scopeTracker,
+      enter(node) {
+        if (node.type === "ExpressionStatement") {
+          types.push(scopeTracker.getDeclaration("Foo")?.type);
+        }
+      },
+    });
+    expect(types).toEqual(["Identifier"]);
   });
 
   it("should declare namespaces and not report their names as references", () => {
