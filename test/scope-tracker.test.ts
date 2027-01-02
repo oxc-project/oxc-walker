@@ -1733,6 +1733,40 @@ describe("reference identifiers", () => {
     expect(getTargetDeclarationTypes(code).frozen).toEqual(["Import", "Variable"]);
   });
 
+  it.each([
+    ["a parameter", "function fn(x) { var x; return x }", 3],
+    ["a parameter with a default value", "function fn(x = 1) { var x; return x }", 3],
+    ["a destructured parameter", "function fn([x]) { { var x = 2 } return x }", 3],
+    ["an arrow function parameter", "const fn = (x) => { var x; return x }", 3],
+    ["a parameter used by a default value", "function fn(x, y = x) { var x; return x }", 4],
+  ])("should report one scope for %s redeclared by a `var`", (_, code, count) => {
+    const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
+    parseAndWalk(code, filename, { scopeTracker });
+    scopeTracker.freeze();
+
+    const scopes: (string | undefined)[] = [];
+    parseAndWalk(code, filename, {
+      scopeTracker,
+      enter(node) {
+        if (node.type === "Identifier" && node.name === "x") {
+          scopes.push(scopeTracker.getDeclaration("x")?.scope);
+        }
+      },
+    });
+    expect(scopes).toEqual(Array.from({ length: count }, () => "0"));
+  });
+
+  it("should resolve parameter default values to a parameter redeclared by a body `var`", () => {
+    const code = `
+    function consume(target, value = target()) {
+      var target = other
+      target()
+    }
+    `;
+
+    expect(getTargetDeclarationTypes(code).frozen).toEqual(["FunctionParam", "Variable"]);
+  });
+
   it("should report runtime globals and language constants as unresolved references", () => {
     const code = `
     const a = undefined ?? NaN ?? Infinity

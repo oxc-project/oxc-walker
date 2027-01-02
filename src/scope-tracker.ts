@@ -238,11 +238,12 @@ export class ScopeTracker {
     scopes: Map<string, Map<string, ScopeTrackerNode>>,
     name: string,
     node: ScopeTrackerNode,
+    scopeKey = node.scope,
   ) {
-    let scope = scopes.get(node.scope);
+    let scope = scopes.get(scopeKey);
     if (!scope) {
       scope = new Map();
-      scopes.set(node.scope, scope);
+      scopes.set(scopeKey, scope);
     }
     scope.set(name, node);
   }
@@ -278,6 +279,39 @@ export class ScopeTracker {
     }
   }
 
+  /**
+   * Declare the identifiers of a `var` declaration, hoisted to the enclosing function-like scope.
+   */
+  protected declareVarPattern(pattern: BindingPattern, parent: VariableDeclaration) {
+    const index = this.getVarScopeIndex();
+    const scopeKey = this.getVarScopeKey();
+    const isFunctionBody = this.scopeOwnerStack[index]?.type === "BlockStatement";
+
+    for (const identifier of getPatternIdentifiers(pattern)) {
+      let bindingScope = scopeKey;
+      if (isFunctionBody) {
+        // a `var` in a function body does not overwrite a function declaration of the same name,
+        // which is the value of the binding until an assignment runs
+        // (`function foo() {} var foo = foo()` calls the function)
+        if (this.scopes.get(scopeKey)?.get(identifier.name)?.type === "Function") {
+          continue;
+        }
+        // a `var` that redeclares a parameter starts with its value, so both report the scope
+        // of the parameter, but parameter default values still do not see the `var`
+        const paramScope = this.getScopeKeyAt(index - 1);
+        if (this.scopes.get(paramScope)?.get(identifier.name)?.type === "FunctionParam") {
+          bindingScope = paramScope;
+        }
+      }
+      this.declareInNamespace(
+        this.scopes,
+        identifier.name,
+        new ScopeTrackerVariable(identifier, bindingScope, parent),
+        scopeKey,
+      );
+    }
+  }
+
   protected declarePattern(
     pattern: BindingPattern,
     parent: VariableDeclaration | ArrowFunctionExpression | CatchClause | Function,
@@ -286,22 +320,14 @@ export class ScopeTracker {
       return;
     }
 
-    // `var` declarations are hoisted to the enclosing function-like scope
-    const isVar = parent.type === "VariableDeclaration" && parent.kind === "var";
-    const scopeKey = isVar ? this.getVarScopeKey() : this.scopeIndexKey;
+    if (parent.type === "VariableDeclaration" && parent.kind === "var") {
+      this.declareVarPattern(pattern, parent);
+      return;
+    }
 
+    const scopeKey = this.scopeIndexKey;
     const identifiers = getPatternIdentifiers(pattern);
     for (const identifier of identifiers) {
-      // a `var` in a function body does not overwrite a function declaration of the same name,
-      // which is the value of the binding until an assignment runs
-      // (`function foo() {} var foo = foo()` calls the function)
-      if (
-        isVar &&
-        this.scopes.get(scopeKey)?.get(identifier.name)?.type === "Function" &&
-        this.scopeOwnerStack[this.getVarScopeIndex()]?.type === "BlockStatement"
-      ) {
-        continue;
-      }
       this.declareIdentifier(
         identifier.name,
         parent.type === "VariableDeclaration"
