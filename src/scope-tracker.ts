@@ -503,14 +503,30 @@ export class ScopeTracker {
     }
   };
 
+  /**
+   * Check if a variable found in the scope at the given index of the scope stacks is a `var`
+   * of a function body that the current position, outside of that body, does not see
+   * (`function f(a = b) { var b }`). A `var` that redeclares a parameter shares its binding.
+   */
+  protected isHiddenBodyVar(name: string, index: number) {
+    const fn = this.scopeOwnerStack[index];
+    return (
+      (fn?.type === "FunctionDeclaration" ||
+        fn?.type === "FunctionExpression" ||
+        fn?.type === "ArrowFunctionExpression") &&
+      this.scopeOwnerStack[index + 1] !== fn.body &&
+      !fn.params.some((param) => getPatternIdentifiers(param).some((id) => id.name === name))
+    );
+  }
+
   protected getDeclarationIn(
     scopes: Map<string, Map<string, ScopeTrackerNode>>,
     name: string,
   ): ScopeTrackerNode | null {
     let key = this.scopeIndexKey;
-    while (true) {
+    for (let i = this.scopeOwnerStack.length - 1; ; i--) {
       const node = scopes.get(key)?.get(name);
-      if (node) {
+      if (node && !(node.type === "Variable" && this.isHiddenBodyVar(name, i))) {
         return node;
       }
       if (!key) {

@@ -1655,6 +1655,97 @@ describe("reference identifiers", () => {
     ]);
   });
 
+  it("should not resolve parameter default values to var declarations in the function body", () => {
+    const code = `
+    function fn(a = fromFn) {
+      var fromFn = 1
+      fromFn
+    }
+    const expr = function (a = fromExpr) {
+      var fromExpr = 1
+      fromExpr
+    }
+    const arrow = (a = fromArrow) => {
+      var fromArrow = 1
+      fromArrow
+    }
+    `;
+
+    expect(getUnmatchedIdentifiers(code)).toEqual(["fromArrow", "fromExpr", "fromFn"]);
+  });
+
+  /**
+   * Get the declaration types of `target` at each `target()` call,
+   * in a single walk and in the second walk of a frozen tracker.
+   */
+  function getTargetDeclarationTypes(code: string) {
+    const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
+    const collect = () => {
+      const types: (string | undefined)[] = [];
+      parseAndWalk(code, filename, {
+        scopeTracker,
+        enter(node) {
+          if (
+            node.type === "CallExpression" &&
+            node.callee.type === "Identifier" &&
+            node.callee.name === "target"
+          ) {
+            types.push(scopeTracker.getDeclaration("target")?.type);
+          }
+        },
+      });
+      return types;
+    };
+
+    const single = collect();
+    scopeTracker.freeze();
+    return { single, frozen: collect() };
+  }
+
+  it.each([
+    ["without a value", "function target() { return 42 } var target; return target()"],
+    ["initialized by its call", "function target() { return 42 } var target = target()"],
+    ["in a `for...of` loop over its call", "function target() {} for (var target of target()) {}"],
+  ])("should not replace a function declaration in a function body with a `var` %s", (_, body) => {
+    expect(getTargetDeclarationTypes(`function outer() { ${body} }`)).toEqual({
+      single: ["Function"],
+      frozen: ["Function"],
+    });
+  });
+
+  it("should resolve parameter default values to outer bindings shadowed by a body `var`", () => {
+    const code = `
+    import { target } from "remote-client"
+    function consume(value = target()) {
+      var target = other
+      target()
+    }
+    `;
+
+    expect(getTargetDeclarationTypes(code).frozen).toEqual(["Import", "Variable"]);
+  });
+
+  it("should resolve a parameter and a body `var` that redeclares it to the same declaration", () => {
+    const code = "function fn(x) { var x; return x }";
+    const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
+    const { program } = parseAndWalk(code, filename, { scopeTracker });
+    scopeTracker.freeze();
+
+    const declarations: (ScopeTrackerNode | null)[] = [];
+    walk(program, {
+      scopeTracker,
+      enter(node) {
+        if (node.type === "Identifier" && node.name === "x") {
+          declarations.push(scopeTracker.getDeclaration("x"));
+        }
+      },
+    });
+
+    expect(declarations).toHaveLength(3);
+    expect(declarations[0]).not.toBeNull();
+    expect(new Set(declarations).size).toBe(1);
+  });
+
   it("should report runtime globals and language constants as unresolved references", () => {
     const code = `
     const a = undefined ?? NaN ?? Infinity
